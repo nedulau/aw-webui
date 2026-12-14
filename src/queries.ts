@@ -1,5 +1,6 @@
 import _ from 'lodash';
 
+import { androidMediaBucket } from '~/util/androidMedia';
 import { supportsMergeSubwatcherFields } from '~/util/serverCapabilities';
 
 // TODO: Sanitize string input of buckets
@@ -281,6 +282,8 @@ export function canonicalEvents(
   );
   const enrichAndroid = isAndroidParams(params) && enrichesAndroidEvents(params);
   const browser_packages_str = JSON.stringify(androidBrowserPackages());
+  const bid_media =
+    isAndroidParams(params) && enrichAndroid ? androidMediaBucket(params.bid_android) : undefined;
 
   return [
     // Fetch window/app events
@@ -379,6 +382,7 @@ export function canonicalEvents(
       ? `browser_app_events = filter_keyvals(events, "package", ${browser_packages_str});
          browser_app_events = merge_subwatcher_fields(browser_app_events, exclude_keyvals(browser_events, "incognito", [true]), ["url"], "base_wins");
          browser_app_events = split_url_events(browser_app_events);
+         ${bid_media ? mediaFallback(bid_media, browser_packages_str) : ''}
          events = exclude_keyvals(events, "package", ${browser_packages_str});
          events = sort_by_timestamp(concat(events, browser_app_events));`
       : '',
@@ -681,6 +685,19 @@ function androidBrowserPackages(): string[] {
     'org.ironfoxoss.ironfox',
     'org.mozilla.fennec_fdroid',
   ]);
+}
+
+// The web watcher often has no url while a video plays in the browser. Mark that
+// time with the player's `state`, so that a category rule can match ^playing$.
+// Time with a url is left alone: the url says more than the player does.
+function mediaFallback(bid_media: string, packages_str: string): string {
+  return `media_events = filter_keyvals(query_bucket("${escape_doublequote(
+    bid_media
+  )}"), "package", ${packages_str});
+         media_events = filter_keyvals(media_events, "state", ["playing"]);
+         url_app_events = filter_keyvals_regex(browser_app_events, "url", ".");
+         browser_app_events = merge_subwatcher_fields(browser_app_events, media_events, ["state"], "base_wins");
+         browser_app_events = union_no_overlap(url_app_events, browser_app_events);`;
 }
 
 // Returns a list of (browserName, bucketId) pairs for found browser buckets

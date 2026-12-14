@@ -1,4 +1,5 @@
 import { appQuery, canonicalEvents, fullDesktopQuery } from '~/queries';
+import { setMediaBuckets } from '~/util/androidMedia';
 import {
   MERGE_SUBWATCHER_FIELDS_PROBE_QUERY,
   setSupportsMergeSubwatcherFields,
@@ -190,6 +191,99 @@ describeWithServer('browser regex matching through the server', () => {
       const byApp = Object.fromEntries(result.app_events.map((e: any) => [e.data.app, e.duration]));
       expect(byApp).toEqual({ Firefox: 120, Chat: 30 });
     } finally {
+      for (const id of created) await request(`/buckets/${id}`, 'DELETE');
+    }
+  });
+
+  test('categorizes Android browser time without a url by media playback', async () => {
+    if (probeError) throw probeError;
+    if (!supportsMergeSubwatcherFields()) return;
+    const suffix = `synced-from-phone${process.pid}-${Date.now()}`;
+    const appBucket = `aw-watcher-android-${suffix}`;
+    const webBucket = `aw-watcher-android-web-${suffix}`;
+    const mediaBucket = `aw-watcher-android-media-${suffix}`;
+    const created: string[] = [];
+    const event = (second: number, seconds: number, data: Record<string, unknown>) => ({
+      timestamp: new Date(Date.UTC(2026, 0, 1, 12, 0, second)).toISOString(),
+      duration: seconds,
+      data,
+    });
+    const firefox = { app: 'Firefox', package: 'org.mozilla.firefox', classname: 'Home' };
+    const chat = { app: 'Chat', package: 'org.example.chat', classname: 'Main' };
+    const page = (url: string) => ({ url, title: '', browser: 'org.mozilla.firefox' });
+    const playback = (pkg: string, state: string) => ({ package: pkg, state, title: 'Clip' });
+    setMediaBuckets([{ id: mediaBucket, type: 'media.playback' }]);
+    try {
+      for (const [id, type, events] of [
+        [
+          appBucket,
+          'currentwindow',
+          [event(0, 60, firefox), event(60, 30, chat), event(90, 60, firefox)],
+        ],
+        [
+          webBucket,
+          'web.tab.current',
+          [
+            event(0, 40, page('video.example/watch')),
+            // Still reported for 10 s after switching to the chat app
+            event(40, 30, page('code.example/repo')),
+            event(90, 20, page('video.example/watch')),
+            // No url for the last 40 s in the browser
+          ],
+        ],
+        [
+          mediaBucket,
+          'media.playback',
+          [
+            // Plays over a page with a url and, in the background, over the chat app
+            event(40, 50, playback('org.mozilla.firefox', 'playing')),
+            event(110, 25, playback('org.mozilla.firefox', 'playing')),
+            event(135, 5, playback('org.mozilla.firefox', 'paused')),
+            event(140, 10, playback('org.example.music', 'playing')),
+          ],
+        ],
+      ] as const) {
+        await request(`/buckets/${id}`, 'POST', {
+          client: 'aw-webui-regression-test',
+          type,
+          hostname: suffix,
+        });
+        created.push(id);
+        await request(`/buckets/${id}/events`, 'POST', events);
+      }
+      const query = appQuery(
+        appBucket,
+        [
+          [['Browsing'], { type: 'regex', regex: '^Firefox$' }],
+          [['Media', 'Video'], { type: 'regex', regex: 'video\\.example|^playing$' }],
+          [['Work', 'Code'], { type: 'regex', regex: 'code\\.example' }],
+        ],
+        [],
+        false,
+        100,
+        [],
+        [webBucket]
+      );
+      const [result] = await request('/query/', 'POST', {
+        timeperiods: ['2026-01-01T12:00:00Z/2026-01-01T12:05:00Z'],
+        query,
+      });
+      const byCategory = Object.fromEntries(
+        result.cat_events.map((e: any) => [e.data.$category.join(' > '), e.duration])
+      );
+      expect(byCategory).toEqual({
+        // 60 s by url, 25 s by playback
+        'Media > Video': 85,
+        'Work > Code': 20,
+        Browsing: 15,
+        Uncategorized: 30,
+      });
+      // App totals stay what they are without the urls
+      expect(result.duration).toBe(150);
+      const byApp = Object.fromEntries(result.app_events.map((e: any) => [e.data.app, e.duration]));
+      expect(byApp).toEqual({ Firefox: 120, Chat: 30 });
+    } finally {
+      setMediaBuckets([]);
       for (const id of created) await request(`/buckets/${id}`, 'DELETE');
     }
   });

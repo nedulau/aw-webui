@@ -5,6 +5,7 @@ import { defineStore } from 'pinia';
 import { getClient } from '~/util/awclient';
 import { useServerStore } from '~/stores/server';
 import { deviceHostnames } from '~/util/hostnames';
+import { setMediaBuckets } from '~/util/androidMedia';
 
 function select_buckets(
   buckets: IBucket[],
@@ -314,6 +315,7 @@ export const useBucketsStore = defineStore('buckets', {
 
         return b;
       });
+      setMediaBuckets(this.buckets);
     },
   },
 });

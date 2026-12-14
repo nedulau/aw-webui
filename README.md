@@ -167,6 +167,11 @@ from this merge, and existing window-watcher fields take precedence.
   category of the browser app. These URLs are recorded without `https://`, and
   regex rules are case-sensitive by default: use `youtube\.com`, not `YouTube`.
   iOS ScreenTime imports are not enriched.
+- **Android media playback (fork only).** `aw-watcher-android-web` often has no
+  URL while a video plays. When the phone has an `aw-watcher-android-media`
+  bucket, browser time without a URL gets `state: playing` while the browser
+  plays media. Add `^playing$` to the rule of the category that should get this
+  time. Without such a rule, nothing changes.
 - **Coverage is caller-dependent.** Only queries passing browser buckets are
   enriched; this does not add URL categorization to every view. The rule-editor
   `url`/`$domain` field picker is a separate stacked change,
